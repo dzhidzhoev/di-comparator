@@ -12,7 +12,7 @@
 #include <exception>
 #include <iostream>
 #include <istream>
-#include <syncstream>
+#include <mutex>
 #include <vector>
 
 namespace asio = boost::asio;
@@ -116,22 +116,29 @@ int main(int argc, char *argv[]) {
 
   sort(LLFiles.begin(), LLFiles.end());
 
-  vector<string> results(LLFiles.size());
+  vector<optional<string>> results(LLFiles.size());
+  unsigned nextToPrint = 0;
 
   asio::thread_pool pool(numThreads);
+  mutex outputMtx;
   for (unsigned i = 0; i < LLFiles.size(); ++i) {
     if (hasFatalError.load())
       break;
 
-    asio::post(pool, [&LLFiles, &results, i]() {
-        results[i] = assembleLL(LLFiles[i]);
+    asio::post(pool, [&LLFiles, &results, &outputMtx, &nextToPrint, i]() {
+        string result = assembleLL(LLFiles[i]);
+
+        std::lock_guard<mutex> lock(outputMtx);
+        results[i] = std::move(result);
+
+        while (nextToPrint < results.size() && results[nextToPrint]) {
+          cerr << *results[nextToPrint] << flush;
+          results[nextToPrint].reset();
+          ++nextToPrint;
+        }
       });
   }
   pool.join();
-
-  for (const auto &msg : results) {
-    cout << msg;
-  }
 
   cout << "Total .ll files: " << LLFiles.size() << "\n";
   cout << "Total llvm-as errors: " << llvmAsErrorNum.load() << "\n";
