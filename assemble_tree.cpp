@@ -54,7 +54,8 @@ static string assembleLL(const fs::path &relativeLLPath) {
   boost::process::ipstream llvmAsErrStream;
   int llvmAsExitCode = 0;
   try {
-    llvmAsExitCode = boost::process::system(LLVM_AS_PATH, LLPath, "-o", BCPath, boost::process::std_err > llvmAsErrStream);
+    llvmAsExitCode = boost::process::system(LLVM_AS_PATH,
+        LLPath, "-o", BCPath, (boost::process::std_out & boost::process::std_err) > llvmAsErrStream);
   } catch (const exception &e) {
     hasFatalError.store(true);
     syncedErr << "error: llvm-as launch failed: " << e.what() << "\n";
@@ -64,9 +65,10 @@ static string assembleLL(const fs::path &relativeLLPath) {
   if (llvmAsExitCode) {
     ++llvmAsErrorNum;
     syncedErr << "error: llvm-as failed: " << "\n";
-    dumpStreamToStream(syncedErr, llvmAsErrStream);
-    return syncedErr.str();
   }
+
+  dumpStreamToStream(syncedErr, llvmAsErrStream);
+  syncedErr << "exitCode " << llvmAsExitCode << "\n";
 
   return syncedErr.str();
 }
