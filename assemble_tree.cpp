@@ -7,6 +7,7 @@
 #include <boost/program_options/detail/parsers.hpp>
 #include <boost/program_options/errors.hpp>
 #include <boost/program_options/options_description.hpp>
+#include <boost/program_options/value_semantic.hpp>
 #include <boost/program_options/variables_map.hpp>
 #include <boost/system/detail/error_code.hpp>
 #include <exception>
@@ -21,11 +22,32 @@ namespace po = boost::program_options;
 using namespace std;
 
 const fs::path LLVM_AS_PATH = "/home/vlad/llvm/build/native/bin/llvm-as";
-const fs::path SOURCE_ROOT = "/home/vlad/llvm/llvm-project";
-boost::filesystem::path currentDir = boost::filesystem::current_path();
+const fs::path LLVM_DIS_PATH = "/home/vlad/llvm/build/native/bin/llvm-dis";
+
+constexpr bool DefaultIsDisAsmMode = false;
+bool IsDisAsmMode = DefaultIsDisAsmMode;
+
+boost::filesystem::path CurrentDir = boost::filesystem::current_path();
+const string DefaultSourceRoot = "/home/vlad/llvm/llvm-project";
+string SourceRoot = DefaultSourceRoot;
 
 atomic<bool> hasFatalError(false);
 atomic<unsigned> llvmAsErrorNum(0);
+
+static const fs::path &getActiveTool() {
+  return IsDisAsmMode ? LLVM_DIS_PATH : LLVM_AS_PATH;
+}
+
+constexpr string TEXT_FILE_EXTENSION = ".ll";
+constexpr string BINARY_FILE_EXTENSION = ".bc";
+
+static const string &getSourceFileExtension() {
+  return IsDisAsmMode ? BINARY_FILE_EXTENSION : TEXT_FILE_EXTENSION;
+}
+
+static const string &getOutputFileExtension() {
+  return IsDisAsmMode ? TEXT_FILE_EXTENSION : BINARY_FILE_EXTENSION;
+}
 
 template<typename ostream>
 static void dumpStreamToStream(ostream &syncedOut, boost::process::ipstream &out) {
@@ -33,38 +55,38 @@ static void dumpStreamToStream(ostream &syncedOut, boost::process::ipstream &out
     syncedOut << out.rdbuf();
 }
 
-static string assembleLL(const fs::path &relativeLLPath) {
+static string asmDisasmSourceFile(const fs::path &RelativeSourcePath) {
   if (hasFatalError.load())
     return "";
 
   stringstream syncedErr;
-  syncedErr << "Processing " << relativeLLPath.string() << "\n";
+  syncedErr << "Processing " << RelativeSourcePath.string() << "\n";
 
-  fs::path LLPath = SOURCE_ROOT / relativeLLPath;
-  fs::path BCPath = (currentDir / relativeLLPath).replace_extension(".bc");
+  fs::path SourcePath = SourceRoot / RelativeSourcePath;
+  fs::path OutputPath = (CurrentDir / RelativeSourcePath).replace_extension(getOutputFileExtension());
 
   boost::system::error_code ec;
-  fs::create_directories(BCPath.parent_path(), ec); 
+  fs::create_directories(OutputPath.parent_path(), ec);
   if (ec) {
     hasFatalError.store(true);
-    syncedErr << "error: cannot create directory " << BCPath.parent_path() << "\n";
+    syncedErr << "error: cannot create directory " << OutputPath.parent_path() << "\n";
     return syncedErr.str();
   }
 
   boost::process::ipstream llvmAsErrStream;
   int llvmAsExitCode = 0;
   try {
-    llvmAsExitCode = boost::process::system(LLVM_AS_PATH,
-        LLPath, "-o", BCPath, (boost::process::std_out & boost::process::std_err) > llvmAsErrStream);
+    llvmAsExitCode = boost::process::system(getActiveTool(),
+        SourcePath, "-o", OutputPath, (boost::process::std_out & boost::process::std_err) > llvmAsErrStream);
   } catch (const exception &e) {
     hasFatalError.store(true);
-    syncedErr << "error: llvm-as launch failed: " << e.what() << "\n";
+    syncedErr << "error: " << getActiveTool() << " launch failed: " << e.what() << "\n";
     return syncedErr.str();
   }
 
   if (llvmAsExitCode) {
     ++llvmAsErrorNum;
-    syncedErr << "error: llvm-as failed: " << "\n";
+    syncedErr << "error: " << getActiveTool() << " failed: " << "\n";
   }
 
   dumpStreamToStream(syncedErr, llvmAsErrStream);
@@ -73,62 +95,64 @@ static string assembleLL(const fs::path &relativeLLPath) {
   return syncedErr.str();
 }
 
-int main(int argc, char *argv[]) {
-  unsigned defaultThreads = thread::hardware_concurrency();
-  if (!defaultThreads)
-    defaultThreads = 1;
-  unsigned numThreads = defaultThreads;
+int main(int Argc, char *Argv[]) {
+  unsigned DefaultThreads = thread::hardware_concurrency();
+  if (!DefaultThreads)
+    DefaultThreads = 1;
+  unsigned NumThreads = DefaultThreads;
 
-  po::options_description optionsDesc("Available options");
-  optionsDesc.add_options()
+  po::options_description OptionsDesc("Available options");
+  OptionsDesc.add_options()
     ("help,h", "Show this message.")
+    ("disasm", po::bool_switch(&IsDisAsmMode)->default_value(DefaultIsDisAsmMode), "Disassemble .bc files")
+    ("source", po::value<string>(&SourceRoot)->default_value(DefaultSourceRoot), "Path to sources")
     ("threads,j",
-       po::value<unsigned>(&numThreads)->default_value(defaultThreads),
+       po::value<unsigned>(&NumThreads)->default_value(DefaultThreads),
        "Number of threads. Defaults to the number of CPU threads.");
 
-  po::variables_map vmap;
+  po::variables_map VMap;
   try {
-    po::store(po::parse_command_line(argc, argv, optionsDesc), vmap);
-    po::notify(vmap);
+    po::store(po::parse_command_line(Argc, Argv, OptionsDesc), VMap);
+    po::notify(VMap);
   } catch (const po::error &e) {
-    cerr << "Argument error: " << e.what() << "\n" << optionsDesc << "\n";
+    cerr << "Argument error: " << e.what() << "\n" << OptionsDesc << "\n";
     return 1;
   }
 
-  if (vmap.contains("help")) {
-    cout << optionsDesc << "\n";
+  if (VMap.contains("help")) {
+    cout << OptionsDesc << "\n";
     return 0;
   }
 
-  if (!numThreads) {
+  if (!NumThreads) {
     cerr << "error: number of threads must be at least 1\n";
     return 1;
   }
 
-  if (!fs::exists(SOURCE_ROOT) || !fs::is_directory(SOURCE_ROOT)) {
+  if (!fs::exists(SourceRoot) || !fs::is_directory(SourceRoot)) {
     cerr << "error: source code path does not exist!\n";
     return 1;
   }
 
-  vector<fs::path> LLFiles;
-  for (const auto &entry : fs::recursive_directory_iterator(SOURCE_ROOT)) {
-    if (fs::is_regular_file(entry.status()) && entry.path().extension() == ".ll")
-      LLFiles.push_back(entry.path().lexically_relative(SOURCE_ROOT));
+  vector<fs::path> SourceFiles;
+  for (const auto &entry : fs::recursive_directory_iterator(SourceRoot)) {
+    if (fs::is_regular_file(entry.status()) && entry.path().extension() == getSourceFileExtension())
+      SourceFiles.push_back(entry.path().lexically_relative(SourceRoot));
   }
 
-  sort(LLFiles.begin(), LLFiles.end());
+  sort(SourceFiles.begin(), SourceFiles.end());
 
-  vector<optional<string>> results(LLFiles.size());
+  vector<optional<string>> results(SourceFiles.size());
   unsigned nextToPrint = 0;
 
-  asio::thread_pool pool(numThreads);
+  asio::thread_pool pool(NumThreads);
   mutex outputMtx;
-  for (unsigned i = 0; i < LLFiles.size(); ++i) {
+  for (unsigned i = 0; i < SourceFiles.size(); ++i) {
     if (hasFatalError.load())
       break;
 
-    asio::post(pool, [&LLFiles, &results, &outputMtx, &nextToPrint, i]() {
-        string result = assembleLL(LLFiles[i]);
+    asio::post(pool, [&SourceFiles, &results, &outputMtx, &nextToPrint, i]() {
+        string result = asmDisasmSourceFile(SourceFiles[i]);
 
         std::lock_guard<mutex> lock(outputMtx);
         results[i] = std::move(result);
@@ -142,8 +166,8 @@ int main(int argc, char *argv[]) {
   }
   pool.join();
 
-  cout << "Total .ll files: " << LLFiles.size() << "\n";
-  cout << "Total llvm-as errors: " << llvmAsErrorNum.load() << "\n";
+  cout << "Total " << getSourceFileExtension() << " files: " << SourceFiles.size() << "\n";
+  cout << "Total " << getActiveTool() << " errors: " << llvmAsErrorNum.load() << "\n";
 
   return hasFatalError.load();
 }
