@@ -21,21 +21,19 @@ namespace fs = boost::filesystem;
 namespace po = boost::program_options;
 using namespace std;
 
-const fs::path LLVM_AS_PATH = "/home/vlad/llvm/build/native/bin/llvm-as";
-const fs::path LLVM_DIS_PATH = "/home/vlad/llvm/build/native/bin/llvm-dis";
-
 constexpr bool DefaultIsDisAsmMode = false;
-bool IsDisAsmMode = DefaultIsDisAsmMode;
 
+fs::path LlvmAsPath = "llvm-as";
+fs::path LlvmDisPath = "llvm-dis";
+bool IsDisAsmMode = DefaultIsDisAsmMode;
+string SourceRoot;
 boost::filesystem::path CurrentDir = boost::filesystem::current_path();
-const string DefaultSourceRoot = "/home/vlad/llvm/llvm-project";
-string SourceRoot = DefaultSourceRoot;
 
 atomic<bool> hasFatalError(false);
 atomic<unsigned> llvmAsErrorNum(0);
 
 static const fs::path &getActiveTool() {
-  return IsDisAsmMode ? LLVM_DIS_PATH : LLVM_AS_PATH;
+  return IsDisAsmMode ? LlvmDisPath : LlvmAsPath;
 }
 
 constexpr string TEXT_FILE_EXTENSION = ".ll";
@@ -101,11 +99,14 @@ int main(int Argc, char *Argv[]) {
     DefaultThreads = 1;
   unsigned NumThreads = DefaultThreads;
 
+  string ToolsPath = "";
+
   po::options_description OptionsDesc("Available options");
   OptionsDesc.add_options()
     ("help,h", "Show this message.")
-    ("disasm", po::bool_switch(&IsDisAsmMode)->default_value(DefaultIsDisAsmMode), "Disassemble .bc files")
-    ("source", po::value<string>(&SourceRoot)->default_value(DefaultSourceRoot), "Path to sources")
+    ("disasm", po::bool_switch(&IsDisAsmMode)->default_value(DefaultIsDisAsmMode), "Disassemble .bc files.")
+    ("tools", po::value<string>(&ToolsPath)->default_value(""), "Path to LLVM binaries.")
+    ("source", po::value<string>(&SourceRoot)->required(), "Path to sources.")
     ("threads,j",
        po::value<unsigned>(&NumThreads)->default_value(DefaultThreads),
        "Number of threads. Defaults to the number of CPU threads.");
@@ -128,6 +129,18 @@ int main(int Argc, char *Argv[]) {
     cerr << "error: number of threads must be at least 1\n";
     return 1;
   }
+
+  if (!ToolsPath.empty()) {
+    LlvmAsPath = ToolsPath / LlvmAsPath;
+    LlvmDisPath = ToolsPath / LlvmDisPath;
+
+    if (!fs::exists(getActiveTool())) {
+      cerr << "error: " << getActiveTool() << " not found\n";
+      return 1;
+    }
+  }
+
+  cout << "Using tool " << getActiveTool() << "\n";
 
   if (!fs::exists(SourceRoot) || !fs::is_directory(SourceRoot)) {
     cerr << "error: source code path does not exist!\n";
